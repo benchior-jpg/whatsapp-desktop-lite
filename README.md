@@ -37,8 +37,11 @@ Para gerar também um instalador NSIS: `npx tauri build`.
 Outros detalhes:
 - **Sessão persistente:** cookies, IndexedDB, LocalStorage e cache ficam salvos, então o QR Code só é pedido de novo se você desconectar.
 - **Permissões:** notificações, microfone, câmera, área de transferência e autoplay são concedidos automaticamente, para notificações, áudios e chamadas funcionarem.
+- **Downloads** vão direto para a sua pasta **Downloads**, sem diálogo. Se já existir um arquivo com o mesmo nome, o novo vira `nome (1).ext`. Arquivos que o WhatsApp abre em nova janela (documentos/PDF) também são baixados, e vários downloads seguidos não são bloqueados.
 - **Links externos** abrem no navegador padrão; só domínios `whatsapp.com`/`whatsapp.net` navegam dentro do app.
-- **Pouca memória em segundo plano:** quando a janela está oculta, o WebView2 é avisado para reduzir o uso de memória (`MemoryUsageTargetLevel = Low`). A página não é suspensa, então as notificações continuam chegando.
+- **Economia em segundo plano:** com a janela oculta ou minimizada, a renderização é pausada (`IsVisible = false`, libera GPU/CPU) e o WebView2 é avisado para reduzir memória (`MemoryUsageTargetLevel = Low`). Enquanto o app continua em segundo plano, essa limpeza é repetida a cada 10 minutos, porque o WhatsApp Web cresce com horas de uso (medido: ~380 MB ao abrir, ~1,4 GB após horas). A página não é suspensa, então as notificações continuam chegando.
+- **Binário enxuto:** ~2,7 MB, com só os recursos do Tauri que o app usa, sem plugin para abrir links (usa `ShellExecuteW` direto), cache HTTP em disco limitado a 32 MB e serviços de fundo do navegador desligados.
+- Para testes, a variável de ambiente `WPP_BROWSER_ARGS` substitui os argumentos padrão do WebView2.
 - O User-Agent é o de um Edge desktop, com a versão do WebView2 instalado.
 
 ## Limpar os dados da sessão (deslogar / resetar)
@@ -67,5 +70,5 @@ C:\wpp
     └── src/
         ├── main.rs          # app, single-instance, interceptação do X
         ├── tray.rs          # ícone e menu da bandeja
-        └── webview.rs       # janela, User-Agent, perfil, permissões, memória
+        └── webview.rs       # janela, User-Agent, perfil, permissões, downloads, memória
 ```

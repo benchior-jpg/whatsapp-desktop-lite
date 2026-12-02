@@ -16,19 +16,30 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
         }))
-        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             webview::create_main_window(app.handle())?;
             tray::create(app.handle())?;
             Ok(())
         })
         .on_window_event(|window, event| {
-            // "X" da janela: em vez de encerrar, esconde para a bandeja.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == MAIN_LABEL {
+            if window.label() != MAIN_LABEL {
+                return;
+            }
+            match event {
+                // "X" da janela: em vez de encerrar, esconde para a bandeja.
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     hide_main(window.app_handle());
                 }
+                // Minimizada conta como segundo plano (economia de memória/GPU).
+                WindowEvent::Resized(_) => {
+                    if let Some(w) = window.app_handle().get_webview_window(MAIN_LABEL) {
+                        let minimized = w.is_minimized().unwrap_or(false);
+                        let visible = w.is_visible().unwrap_or(false);
+                        webview::set_low_memory(&w, minimized || !visible);
+                    }
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())
