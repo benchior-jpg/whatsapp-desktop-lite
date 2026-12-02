@@ -72,6 +72,33 @@ fn force_download_js(url: &str) -> String {
     )
 }
 
+/// JS de um aviso flutuante no canto inferior esquerdo, que some sozinho em ~3,5 s.
+/// Fica num Shadow DOM, isolado do CSS do WhatsApp; vários avisos se empilham.
+fn toast_js(title: &str, detail: &str, ok: bool) -> String {
+    let title = serde_json::to_string(title).unwrap_or_default();
+    let detail = serde_json::to_string(detail).unwrap_or_default();
+    let accent = if ok { "#25d366" } else { "#f15c6d" };
+    let icon = if ok { "✓" } else { "!" };
+    format!(
+        r#"(()=>{{
+let host=document.getElementById('__wpp_toasts');
+if(!host){{host=document.createElement('div');host.id='__wpp_toasts';
+host.style.cssText='position:fixed;left:20px;bottom:20px;z-index:2147483647;display:flex;flex-direction:column;gap:8px;pointer-events:none';
+const sr=host.attachShadow({{mode:'open'}});
+sr.innerHTML='<style>.t{{display:flex;align-items:center;gap:12px;min-width:min(240px,calc(100vw - 40px));max-width:min(380px,calc(100vw - 40px));box-sizing:border-box;padding:12px 16px;border-radius:10px;background:#233138;color:#e9edef;font:14px/1.35 "Segoe UI",system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35);pointer-events:auto;cursor:pointer;opacity:0;transform:translateY(12px);transition:opacity .2s,transform .2s}}.t.on{{opacity:1;transform:none}}.i{{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;color:#111b21;font-weight:700}}.b{{min-width:0}}.h{{font-weight:600}}.d{{color:#aebac1;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}</style><div class="s" style="display:flex;flex-direction:column;gap:8px"></div>';
+document.documentElement.appendChild(host);}}
+const stack=host.shadowRoot.querySelector('.s');
+const t=document.createElement('div');t.className='t';
+t.innerHTML='<div class="i" style="background:{accent}">{icon}</div><div class="b"><div class="h"></div><div class="d"></div></div>';
+t.querySelector('.h').textContent={title};t.querySelector('.d').textContent={detail};
+t.title={detail};
+const close=()=>{{t.classList.remove('on');setTimeout(()=>t.remove(),250);}};
+t.onclick=close;stack.appendChild(t);
+requestAnimationFrame(()=>t.classList.add('on'));setTimeout(close,3500);
+}})()"#
+    )
+}
+
 /// Caminho em `dir` com o nome sugerido pelo download; se já existir um arquivo com
 /// esse nome, usa "nome (1).ext", "nome (2).ext"... (como o navegador faz).
 fn unique_path(dir: &Path, suggested: &Path) -> PathBuf {
@@ -147,11 +174,27 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
         NewWindowResponse::Deny
     })
     // Todo download vai direto para a pasta Downloads do usuário, sem diálogo.
-    .on_download(move |_webview, event| {
-        if let DownloadEvent::Requested { destination, .. } = event {
-            if let Some(dir) = downloads_dir.as_ref() {
-                *destination = unique_path(dir, destination);
+    .on_download(move |webview, event| {
+        match event {
+            DownloadEvent::Requested { destination, .. } => {
+                if let Some(dir) = downloads_dir.as_ref() {
+                    *destination = unique_path(dir, destination);
+                }
             }
+            // Aviso rápido no canto inferior esquerdo da janela.
+            DownloadEvent::Finished { path, success, .. } => {
+                let name = path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned());
+                let (title, detail) = match (success, name) {
+                    (true, Some(n)) => ("Download concluído".to_owned(), format!("{n} · salvo em Downloads")),
+                    (true, None) => ("Download concluído".to_owned(), "Salvo em Downloads".to_owned()),
+                    (false, _) => ("Falha no download".to_owned(), "O arquivo não foi salvo".to_owned()),
+                };
+                let _ = webview.eval(toast_js(&title, &detail, success));
+            }
+            _ => {}
         }
         true
     })
@@ -257,4 +300,35 @@ fn spawn_background_trimmer(app: AppHandle) {
             apply_memory_level(&w, true, false);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_path_adds_suffix() {
+        let dir = std::env::temp_dir().join("wpp_unique_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("a.txt"), "x");
+        let _ = std::fs::remove_file(dir.join("a (1).txt"));
+        assert_eq!(unique_path(&dir, Path::new("C:/x/a.txt")), dir.join("a (1).txt"));
+        assert_eq!(unique_path(&dir, Path::new("C:/x/b.txt")), dir.join("b.txt"));
+    }
+
+    /// Gera uma página de pré-visualização do aviso (WPP_TOAST_PREVIEW=<arquivo.html>).
+    #[test]
+    fn toast_preview() {
+        let ok = toast_js("Download concluído", "Pedido \"teste\" <b>.pdf · salvo em Downloads", true);
+        let err = toast_js("Falha no download", "O arquivo não foi salvo", false);
+        assert!(ok.contains("textContent"));
+        if let Ok(out) = std::env::var("WPP_TOAST_PREVIEW") {
+            let html = format!(
+                "<!doctype html><meta charset=utf-8><title>preview</title>\
+                 <body style='margin:0;height:100vh;background:#0b141a'>\
+                 <script>{ok};setTimeout(()=>{{{err}}},400);</script>"
+            );
+            std::fs::write(out, html).unwrap();
+        }
+    }
 }
